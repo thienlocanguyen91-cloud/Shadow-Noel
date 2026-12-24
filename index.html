@@ -320,7 +320,7 @@ var smokeTex=radialTex([[0,"rgba(222,228,240,0.9)"],[.55,"rgba(222,228,240,0.35)
 var glowTex=radialTex([[0,"rgba(255,246,216,0.9)"],[.35,"rgba(255,246,216,0.35)"],[1,"rgba(255,246,216,0)"]]);
 
 /* ============ Trạng thái ============ */
-var state="intro",player={x:0,z:17,yaw:0,pitch:-.02},keys={},jv={x:0,y:0};
+var state="intro",player={x:0,z:17,yaw:0,pitch:-.02,targetYaw:0,targetPitch:-.02},keys={},jv={x:0,y:0};
 var colliders=[],actors=[],tappables=[],starSpin=[],windowLights=[],smokes=[],bursts=[];
 var santaState="wait",walkPhase=0,idleT=0,santaTarget=null,blinkT=2,santaWaveT=0;
 var giftShown=false,giftOpened=false,burstDone=false,msgShown=false,chimeDone=false;
@@ -951,27 +951,42 @@ function updateBursts(dt){
   if(b.life>1.3){scene.remove(b.pts);b.pts.geometry.dispose();b.pts.material.dispose();bursts.splice(i,1);}}
 }
 
-/* ============ Điều khiển ============ */
+/* ============ Điều khiển - ĐÃ FIX ============ */
 var dragging=false,lx=0,ly=0,downX=0,downY=0,downT=0,moved=0;
 var raycaster=new THREE.Raycaster(),ndc=new THREE.Vector2();
 function bindInput(){
  W.addEventListener("keydown",function(e){keys[e.code]=true;
   if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].indexOf(e.code)>=0)e.preventDefault();});
  W.addEventListener("keyup",function(e){keys[e.code]=false;});
+ 
+ // FIX: Chỉ cho phép xoay camera khi state === "explore"
  cv.addEventListener("pointerdown",function(e){
   if(state!=="explore")return;
   dragging=true;lx=e.clientX;ly=e.clientY;downX=e.clientX;downY=e.clientY;
   downT=(W.performance&&performance.now)?performance.now():Date.now();moved=0;});
- W.addEventListener("pointermove",function(e){if(!dragging)return;
+ 
+ // FIX: Chỉ thay đổi camera khi dragging VÀ state === "explore"
+ W.addEventListener("pointermove",function(e){
+  if(!dragging||state!=="explore")return;
   var dx=e.clientX-lx,dy=e.clientY-ly;lx=e.clientX;ly=e.clientY;
   moved+=abs(dx)+abs(dy);
-  player.yaw-=dx*.0042;player.pitch=clamp(player.pitch-dy*.0032,-1.25,1.25);});
+  // Smooth camera rotation
+  player.targetYaw-=dx*.0042;
+  player.targetPitch=clamp(player.targetPitch-dy*.0032,-1.25,1.25);});
+ 
+ // FIX: Reset dragging khi pointerup
  W.addEventListener("pointerup",function(e){
   if(dragging&&state==="explore"){
    if(moved<12&&((W.performance&&performance.now)?performance.now():Date.now())-downT<420){
     tryTap(e);tapCount();}}
   dragging=false;});
+ 
+ // FIX: Reset dragging khi pointercancel
  W.addEventListener("pointercancel",function(){dragging=false;});
+ 
+ // FIX: Reset dragging khi pointer rời khỏi canvas
+ cv.addEventListener("pointerleave",function(){dragging=false;});
+ 
  var joyId=null;
  function joyPos(e){var r=joy.getBoundingClientRect();
   var dx=e.clientX-(r.left+r.width/2),dy=e.clientY-(r.top+r.height/2);
@@ -998,22 +1013,60 @@ function tryTap(e){
    tp.line=GREETINGS[flr(rnd()*5)];
   tp.fn();toast(tp.name+": "+tp.line);}
 }
+
+// FIX: Smooth camera movement và collision detection tốt hơn
 function updateExplore(dt){
+ // Clamp dt để tránh jitter khi tab mất focus
+ dt=mn(dt,.033);
+ 
  var f=((keys.KeyW||keys.ArrowUp)?1:0)-((keys.KeyS||keys.ArrowDown)?1:0)-jv.y;
  var s=((keys.KeyD||keys.ArrowRight)?1:0)-((keys.KeyA||keys.ArrowLeft)?1:0)+jv.x;
  if(f||s){var len=sqrt(f*f+s*s),nf=f/len,ns=s/len;
   var sp=(keys.ShiftLeft||keys.ShiftRight)?9:5.2;
+  // Clamp speed để tránh đi xuyên collider
+  sp=mn(sp,10);
   var fx=-sin(player.yaw),fz=-cos(player.yaw),rx=cos(player.yaw),rz=-sin(player.yaw);
   player.x+=(fx*nf+rx*ns)*sp*dt;player.z+=(fz*nf+rz*ns)*sp*dt;}
+ 
+ // Clamp player position trong bounds
  var d=sqrt(player.x*player.x+player.z*player.z);
  if(d>60){player.x*=60/d;player.z*=60/d;}
- colliders.forEach(function(c){var dx=player.x-c.x,dz=player.z-c.z,dd=sqrt(dx*dx+dz*dz),min=c.r+.45;
-  if(dd<min&&dd>.0001){player.x=c.x+dx/dd*min;player.z=c.z+dz/dd*min;}});
+ 
+ // FIX: Collision detection tốt hơn - chỉ push ra bởi collider gần nhất
+ var minDist=1e9,bestCollider=null;
+ for(var i=0;i<colliders.length;i++){
+  var c=colliders[i],dx=player.x-c.x,dz=player.z-c.z,dd=sqrt(dx*dx+dz*dz),min=c.r+.45;
+  if(dd<min&&dd<minDist){minDist=dd;bestCollider={c:c,dx:dx,dz:dz,dd:dd,min:min};}}
+ 
+ if(bestCollider){
+  var bc=bestCollider;
+  if(bc.dd>.0001){
+   // Push ra ngoài collider
+   player.x=bc.c.x+bc.dx/bc.dd*bc.min;
+   player.z=bc.c.z+bc.dz/bc.dd*bc.min;
+  }else{
+   // Nếu player ở chính giữa collider, đẩy ra theo hướng ngẫu nhiên
+   player.x=bc.c.x+bc.min;
+  }
+ }
+ 
+ // FIX: Smooth camera rotation
+ player.yaw=lerp(player.yaw,player.targetYaw,mn(1,dt*12));
+ player.pitch=lerp(player.pitch,player.targetPitch,mn(1,dt*12));
+ 
  camera.position.set(player.x,1.7,player.z);
  camera.rotation.set(player.pitch,player.yaw,0);
 }
+
 function enterExplore(){
- state="explore";joy.className="show";brand.className="show";btnReplay.className="ib show";
+ state="explore";
+ // FIX: Đồng bộ camera position và rotation với player state
+ camera.position.set(player.x,1.7,player.z);
+ camera.rotation.set(player.pitch,player.yaw,0);
+ player.targetYaw=player.yaw;
+ player.targetPitch=player.pitch;
+ 
+ joy.className="show";brand.className="show";btnReplay.className="ib show";
  tap3El.className="show";
  hint(isMobile?"🎮 Vuốt để nhìn · Joystick để đi · Chạm cư dân để chào · Chạm 3 lần = toàn màn hình"
   :"🎮 Kéo chuột để nhìn · WASD để đi · Shift chạy · Click cư dân để chào · Click 3 lần = toàn màn hình",9000);
@@ -1170,7 +1223,8 @@ actors.push(function(dt,t){
 /* ============ Vòng lặp ============ */
 function animate(){
  requestAnimationFrame(animate);
- var dt=mn(clock.getDelta(),.05),t=clock.elapsedTime;
+ // FIX: Clamp dt để tránh jitter
+ var dt=mn(clock.getDelta(),.033),t=clock.elapsedTime;
  updateSnow(dt,t);updateSmoke(dt);updateBursts(dt);
  stars.rotation.y+=dt*.005;
  starSpin.forEach(function(s){s.rotation.y=t*.8;});
@@ -1195,6 +1249,8 @@ function animate(){
    tmpV.copy(camTween.l1).sub(camTween.p1).normalize();
    player.yaw=atan2(-tmpV.x,-tmpV.z);
    player.pitch=atan2(tmpV.y,sqrt(tmpV.x*tmpV.x+tmpV.z*tmpV.z));
+   player.targetYaw=player.yaw;
+   player.targetPitch=player.pitch;
    player.x=camTween.p1.x;player.z=camTween.p1.z;
    camTween=null;enterExplore();}}
  else if(state==="explore")updateExplore(dt);
